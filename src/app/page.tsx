@@ -1,90 +1,169 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { FormEvent, useCallback, useEffect, useState } from "react";
+import { apiFetch } from "@/lib/api";
+import { MarketOverviewPanel } from "@/components/market-overview";
+import { LatestNews } from "@/components/latest-news";
+import { Community } from "@/components/community";
 
-type Stock = { ticker: string; name: string; market: string; price: string; change: string; positive: boolean; icon: string };
-
-const stocks: Stock[] = [
-  { ticker: "NVDA", name: "엔비디아", market: "NASDAQ · 반도체", price: "$141.82", change: "+2.84%", positive: true, icon: "N" },
-  { ticker: "TSLA", name: "테슬라", market: "NASDAQ · 자동차", price: "$338.11", change: "+1.26%", positive: true, icon: "T" },
-  { ticker: "AAPL", name: "애플", market: "NASDAQ · 기술", price: "$228.76", change: "−0.48%", positive: false, icon: "A" },
-  { ticker: "삼성전자", name: "삼성전자", market: "KOSPI · 반도체", price: "₩61,200", change: "+0.66%", positive: true, icon: "S" },
-  { ticker: "PLTR", name: "팔란티어", market: "NASDAQ · 소프트웨어", price: "$106.45", change: "+4.12%", positive: true, icon: "P" },
-];
-
-const navItems = ["홈", "투자자", "관심 종목", "매매 일지", "뉴스", "커뮤니티", "리포트"];
-const mobileNavItems = ["홈", "관심 종목", "투자자", "매매 일지", "더보기"];
-const navIcons: Record<string, string> = { "홈": "⌂", "투자자": "◉", "관심 종목": "☆", "매매 일지": "▤", "뉴스": "◷", "커뮤니티": "☷", "리포트": "✳", "더보기": "···" };
-const investorThemes = [
-  { name: "장기 안정 투자형", icon: "↗", description: "시간을 내 편으로 만드는 우량 기업 중심의 투자자" },
-  { name: "배당 성장형", icon: "＋", description: "꾸준한 배당과 현금 흐름을 쌓아가는 투자자" },
-  { name: "혁신 성장형", icon: "✳", description: "새로운 산업과 빠른 성장을 찾는 투자자" },
-  { name: "가치 투자형", icon: "◈", description: "기업의 가치와 가격의 차이에 주목하는 투자자" },
-];
-
+type User = { id: string; email: string; nickname: string; role: string; settings?: { timezone?: string; locale?: string } };
+type Trade = { id?: string; stockId: string; side: "BUY" | "SELL"; quantity: number; price: number; fee: number; currency: string; tradedAt: string; note: string };
+type Page<T> = { items: T[] };
+const navItems = ["홈", "뉴스", "커뮤니티", "매매 일지"];
+const navIcons: Record<string, string> = { 홈: "⌂", "매매 일지": "▤", 뉴스: "◷", 커뮤니티: "☷" };
+const GUEST_TRADES_KEY = "tenbagger.trades.v1";
+function isTrade(value: unknown): value is Trade {
+  if (!value || typeof value !== "object") return false;
+  const item = value as Partial<Trade>;
+  return typeof item.stockId === "string" && ["BUY", "SELL"].includes(item.side ?? "") &&
+    Number.isFinite(Number(item.quantity)) && Number(item.quantity) > 0 &&
+    Number.isFinite(Number(item.price)) && Number(item.price) > 0 &&
+    Number.isFinite(Number(item.fee)) && typeof item.currency === "string" &&
+    typeof item.tradedAt === "string" && typeof item.note === "string";
+}
+function readGuestTrades() {
+  try { const value: unknown = JSON.parse(localStorage.getItem(GUEST_TRADES_KEY) || "[]"); return Array.isArray(value) ? value.filter(isTrade) : []; }
+  catch { return []; }
+}
 export default function HomePage() {
   const [active, setActive] = useState("홈");
-  const [search, setSearch] = useState("");
-  const [watchlist, setWatchlist] = useState(["NVDA", "TSLA"]);
-  const [showTrade, setShowTrade] = useState(false);
-  const [trades, setTrades] = useState(3);
+  const [user, setUser] = useState<User | null>(null);
+  const [providers, setProviders] = useState({ google: false, kakao: false });
+  const [authReady, setAuthReady] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [profileEdit, setProfileEdit] = useState(false);
+  const [nickname, setNickname] = useState("");
+  const [timezone, setTimezone] = useState("Asia/Seoul");
+  const [locale, setLocale] = useState("ko-KR");
+  const [likedPosts, setLikedPosts] = useState<{id:string;title:string}[]>([]);
+  const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [moreOpen, setMoreOpen] = useState(false);
-  const visibleStocks = useMemo(() => stocks.filter((stock) => `${stock.name} ${stock.ticker}`.toLowerCase().includes(search.toLowerCase())), [search]);
-  const toggleWatch = (ticker: string) => setWatchlist((items) => items.includes(ticker) ? items.filter((item) => item !== ticker) : [...items, ticker]);
+  const [trades, setTrades] = useState<Trade[]>([]);
+  const [guestTrades, setGuestTrades] = useState<Trade[]>([]);
+  const [showTrade, setShowTrade] = useState(false);
+  const [importing, setImporting] = useState(false);
 
-  return (
-    <main className="app-shell">
-      <aside className="sidebar">
-        <a className="brand" href="#home" onClick={() => setActive("홈")}><span className="brand-mark">T</span><span>tenbagger<small>INVESTING, SIMPLIFIED</small></span></a>
-        <div className="side-label">WORKSPACE</div>
-        <nav className="side-nav" aria-label="주요 메뉴">
-          {navItems.map((item) => <button key={item} className={active === item ? "nav-item selected" : "nav-item"} onClick={() => { setActive(item); setNotice(""); }}><span className="nav-icon">{navIcons[item]}</span>{item}{item === "관심 종목" && <span className="nav-count">{watchlist.length}</span>}</button>)}
-        </nav>
-        <div className="sidebar-bottom"><div className="help-card"><span className="help-icon">✦</span><strong>텐배거 사용 가이드</strong><p>더 똑똑한 투자를 위한<br />빠른 안내를 확인해 보세요.</p><button onClick={() => setNotice("가이드 준비 중이에요.")}>가이드 보기 <span>↗</span></button></div><button className="profile"><span className="avatar">민</span><span><b>김민지</b><small>내 투자 공간</small></span><span className="more">···</span></button></div>
-      </aside>
-      <nav className="mobile-nav" aria-label="앱 메뉴">
-        {mobileNavItems.map((item) => item === "더보기" ? <button key={item} aria-expanded={moreOpen} className={moreOpen || ["뉴스", "커뮤니티", "리포트"].includes(active) ? "mobile-nav-item selected" : "mobile-nav-item"} onClick={() => setMoreOpen((open) => !open)}><span>{navIcons[item]}</span>{item}</button> : <button key={item} className={active === item ? "mobile-nav-item selected" : "mobile-nav-item"} onClick={() => { setActive(item); setMoreOpen(false); }}><span>{navIcons[item]}</span>{item}</button>)}
-      </nav>
-      {moreOpen && <div className="mobile-more-menu">{["뉴스", "커뮤니티", "리포트"].map((item) => <button key={item} onClick={() => { setActive(item); setMoreOpen(false); }}>{navIcons[item]}<span>{item}</span></button>)}</div>}
+  const loadMe = useCallback(async () => {
+    try {
+      const [meResponse, providerResponse] = await Promise.all([apiFetch("me"), apiFetch("auth/providers")]);
+      if (providerResponse.ok) setProviders(await providerResponse.json());
+      if (meResponse.ok) {
+        const me = await meResponse.json() as User;
+        setUser(me); setNickname(me.nickname); setTimezone(me.settings?.timezone || "Asia/Seoul"); setLocale(me.settings?.locale || "ko-KR");
+      } else if (meResponse.status === 401) setUser(null);
+    } catch { setError("서버에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요."); }
+    finally { setAuthReady(true); }
+  }, []);
+  useEffect(() => { queueMicrotask(() => void loadMe()); }, [loadMe]);
+  useEffect(() => {
+    queueMicrotask(() => setGuestTrades(readGuestTrades()));
+  }, []);
+  const loadTrades = useCallback(async () => {
+    if (!user) {
+      setTrades(readGuestTrades());
+      return;
+    }
+    const now = new Date();
+    const from = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,"0")}-01`;
+    const to = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,"0")}-${String(new Date(now.getFullYear(),now.getMonth()+1,0).getDate()).padStart(2,"0")}`;
+    try {
+      const response = await apiFetch(`me/trades?from=${from}&to=${to}&page=0&size=100`);
+      if (!response.ok) throw new Error("매매 기록을 불러오지 못했습니다.");
+      setTrades(((await response.json()) as Page<Trade>).items ?? []);
+    } catch (e) { setError(e instanceof Error ? e.message : "매매 기록을 불러오지 못했습니다."); }
+  }, [user]);
+  useEffect(() => { queueMicrotask(() => void loadTrades()); }, [loadTrades]);
 
-      <section className="main-column">
-        <header className="topbar"><div className="breadcrumb">내 투자 공간 <span>/</span> <b>{active}</b></div><div className="top-actions"><span className="market-status"><i /> 시장 운영 중</span><button aria-label="알림" className="icon-button" onClick={() => setNotice("새로운 알림이 없어요.")}>♧<i className="notification-dot" /></button><span className="top-avatar">민</span></div></header>
-        <div className="content">
-          {notice && <div className="toast" role="status">{notice}<button onClick={() => setNotice("")}>×</button></div>}
-          {active === "홈" ? <>
-            <div className="welcome-row"><div><div className="eyebrow">SATURDAY, OCTOBER 18</div><h1>안녕하세요, 민지님 <span className="wave">✦</span></h1><p className="subtitle">오늘도 좋은 투자 인사이트를 발견해 보세요.</p></div><button className="primary-button" onClick={() => setShowTrade(true)}><span>＋</span> 매매 기록하기</button></div>
-            <section className="hero-card"><div className="hero-copy"><div className="hero-tag"><span>✦</span> 이번 주의 인사이트</div><h2>큰 흐름을 읽는 투자,<br />텐배거와 함께 시작해요.</h2><p>주요 투자자의 움직임과 시장 뉴스를 한곳에서 확인하세요.</p><button onClick={() => setActive("투자자")}>투자자 살펴보기 <span>→</span></button></div><div className="hero-art" aria-hidden="true"><div className="orbit orbit-one"/><div className="orbit orbit-two"/><div className="art-spark spark-one">✦</div><div className="art-spark spark-two">✧</div><div className="chart-card"><div className="chart-caption">PORTFOLIO TREND <span>↗</span></div><svg viewBox="0 0 240 90" role="img" aria-label="상승 추세 그래프"><defs><linearGradient id="chartFill" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stopColor="#5e9cff" stopOpacity=".28"/><stop offset="1" stopColor="#5e9cff" stopOpacity="0"/></linearGradient></defs><path d="M0 76 C24 70 27 55 52 61 S80 45 103 52 S131 27 151 36 S180 16 197 28 S220 10 240 5 V90 H0Z" fill="url(#chartFill)"/><path d="M0 76 C24 70 27 55 52 61 S80 45 103 52 S131 27 151 36 S180 16 197 28 S220 10 240 5" fill="none" stroke="#4e8df5" strokeWidth="3" strokeLinecap="round"/></svg><div className="chart-bottom"><span>이번 달</span><b>+12.8%</b></div></div><span className="float-chip chip-a">✦</span><span className="float-chip chip-b">↗</span></div></section>
-            <div className="section-heading"><div><h2>오늘의 시장</h2><p>관심 있게 지켜볼 종목을 확인해 보세요.</p></div><button className="text-button" onClick={() => setActive("관심 종목")}>관심 종목 보기 <span>→</span></button></div>
-            <div className="market-grid"><div className="market-card index-card"><div className="card-label">KOSPI <span className="mini-dot blue"/></div><div className="index-value">2,612.34</div><div className="index-change up">▲ 18.42 <span>(+0.71%)</span></div><Sparkline positive /></div><div className="market-card index-card"><div className="card-label">NASDAQ <span className="mini-dot purple"/></div><div className="index-value">18,342.91</div><div className="index-change up">▲ 124.63 <span>(+0.68%)</span></div><Sparkline positive /></div><div className="market-card index-card"><div className="card-label">S&amp;P 500 <span className="mini-dot orange"/></div><div className="index-value">5,728.80</div><div className="index-change down">▼ 8.12 <span>(−0.14%)</span></div><Sparkline positive={false} /></div></div>
-            <div className="lower-grid"><section className="panel watch-panel"><div className="panel-heading"><div><h2>관심 종목</h2><p>지켜보는 종목의 흐름을 확인하세요.</p></div><button className="text-button" onClick={() => setActive("관심 종목")}>전체보기 <span>→</span></button></div><StockTable items={stocks.filter((s) => watchlist.includes(s.ticker)).slice(0, 3)} watchlist={watchlist} onToggle={toggleWatch} compact /></section><section className="panel investor-panel"><div className="panel-heading"><div><h2>주목하는 투자자</h2><p>최근 공시에서 포착된 움직임</p></div><button className="more-button" aria-label="더 보기" onClick={() => setActive("투자자")}>···</button></div><div className="investor-row"><span className="investor-avatar buffett">WB</span><span className="investor-info"><b>워렌 버핏</b><small>Berkshire Hathaway</small></span><span className="trend-pill">▲ 비중 확대</span></div><div className="investor-row"><span className="investor-avatar ackman">BA</span><span className="investor-info"><b>빌 애크먼</b><small>Pershing Square</small></span><span className="trend-pill">▲ 신규 매수</span></div><button className="investor-link" onClick={() => setActive("투자자")}>투자자 인사이트 보기 <span>→</span></button></section></div>
-            <div className="bottom-grid"><section className="panel news-panel"><div className="panel-heading"><div><h2>시장 뉴스</h2><p>놓치지 말아야 할 오늘의 소식</p></div><button className="text-button" onClick={() => setActive("뉴스")}>뉴스 더보기 <span>→</span></button></div><NewsRows /></section><section className="panel journal-panel"><div className="panel-heading"><div><h2>나의 투자 기록</h2><p>꾸준한 기록이 인사이트가 돼요.</p></div><span className="journal-icon">▤</span></div><div className="journal-summary"><b>{trades}<small>건</small></b><span>이번 달 투자 기록</span><span className="journal-streak">✦ 3일 연속 기록 중</span></div><button className="journal-button" onClick={() => setShowTrade(true)}>오늘의 기록 남기기 <span>→</span></button></section></div>
-          </> : <SubPage active={active} search={search} setSearch={setSearch} visibleStocks={visibleStocks} watchlist={watchlist} onToggle={toggleWatch} onTrade={() => setShowTrade(true)} trades={trades} />}
-          <footer className="footer">© 2025 TENBAGGER <span>투자는 신중하게, 인사이트는 넓게.</span><span className="demo-badge">DEMO MODE</span></footer>
-        </div>
-      </section>
-      {showTrade && <div className="modal-backdrop" onClick={() => setShowTrade(false)}><section className="trade-modal" onClick={(event) => event.stopPropagation()}><button className="modal-close" onClick={() => setShowTrade(false)}>×</button><div className="modal-symbol">▤</div><h2>매매 기록 남기기</h2><p>나만의 투자 아이디어와 기록을 정리해 보세요.</p><label>종목<input placeholder="예: 엔비디아 (NVDA)" /></label><div className="field-row"><label>거래 유형<select defaultValue="매수"><option>매수</option><option>매도</option></select></label><label>거래 날짜<input type="date" defaultValue="2026-10-18" /></label></div><label>메모<textarea placeholder="이 거래를 기록하는 이유를 적어보세요." rows={3} /></label><button className="primary-button modal-submit" onClick={() => { setTrades((n) => n + 1); setShowTrade(false); setNotice("매매 기록이 데모에 추가됐어요."); }}>기록 저장하기</button><small className="demo-note">데모 화면이며 기록은 저장되지 않습니다.</small></section></div>}
-    </main>
-  );
+  async function saveProfile(event: FormEvent) {
+    event.preventDefault();
+    try {
+      const response = await apiFetch("me", { method: "PATCH", body: JSON.stringify({ nickname: nickname.trim(), timezone, locale }) });
+      if (!response.ok) throw new Error("프로필을 저장하지 못했습니다.");
+      setUser((await response.json()) as User); setProfileEdit(false); setNotice("프로필 설정을 저장했습니다.");
+    } catch (e) { setError(e instanceof Error ? e.message : "프로필을 저장하지 못했습니다."); }
+  }
+  async function logout() {
+    try {
+      const response = await apiFetch("auth/logout", { method: "POST" });
+      if (!response.ok) throw new Error("로그아웃하지 못했습니다.");
+      setUser(null); setProfileOpen(false); setNotice("로그아웃했습니다.");
+    } catch (e) { setError(e instanceof Error ? e.message : "로그아웃하지 못했습니다."); }
+  }
+  async function saveTrade(trade: Trade) {
+    try {
+      if (user) {
+        const response = await apiFetch("me/trades", { method: "POST", body: JSON.stringify(trade) });
+        if (!response.ok) throw new Error("매매 기록을 저장하지 못했습니다.");
+        await loadTrades();
+      } else {
+        const next = [...trades, trade];
+        localStorage.setItem(GUEST_TRADES_KEY, JSON.stringify(next)); setGuestTrades(next); setTrades(next);
+      }
+      setShowTrade(false); setNotice("매매 기록을 저장했습니다.");
+    } catch (e) { setError(e instanceof Error ? e.message : "매매 기록을 저장하지 못했습니다."); }
+  }
+  async function importGuestData() {
+    if (!user || importing) return;
+    setImporting(true);
+    let remainingTrades = readGuestTrades();
+    let imported = 0;
+    for (const trade of [...remainingTrades]) {
+      try {
+        const payload = { ...trade }; delete payload.id;
+        const response = await apiFetch("me/trades", { method: "POST", body: JSON.stringify(payload) });
+        if (!response.ok) continue;
+        remainingTrades = remainingTrades.filter((item) => item !== trade); imported++;
+        localStorage.setItem(GUEST_TRADES_KEY, JSON.stringify(remainingTrades)); setGuestTrades([...remainingTrades]);
+      } catch { /* Keep unacknowledged guest data for a later retry. */ }
+    }
+    setGuestTrades(remainingTrades); await loadTrades();
+    setNotice(imported ? `가져오기 완료: ${imported}개 항목` : "가져올 수 있는 항목이 없습니다. 실패한 항목은 브라우저에 남아 있습니다.");
+    setImporting(false);
+  }
+  async function showLikes() {
+    if (!user) { setError("로그인 후 좋아요한 게시글을 볼 수 있습니다."); return; }
+    try {
+      const response = await apiFetch("me/liked-posts?page=0&size=50");
+      if (!response.ok) throw new Error("좋아요한 게시글을 불러오지 못했습니다.");
+      const data = await response.json() as Page<{id:string;title:string}>;
+      setLikedPosts(data.items ?? []); setProfileEdit(false); setProfileOpen(true);
+    } catch (e) { setError(e instanceof Error ? e.message : "좋아요한 게시글을 불러오지 못했습니다."); }
+  }
+  const openProfile = () => { setProfileOpen((v) => !v); setProfileEdit(false); };
+  const beginLogin = () => setProfileOpen(true);
+
+  return <main className="app-shell">
+    <aside className="sidebar"><a className="brand" href="#home" onClick={() => setActive("홈")}><span className="brand-mark">T</span><span>tenbagger<small>INVESTING, SIMPLIFIED</small></span></a><div className="side-label">WORKSPACE</div><nav className="side-nav" aria-label="주요 메뉴">{navItems.map((item) => <button key={item} className={active === item ? "nav-item selected" : "nav-item"} onClick={() => { setActive(item); setNotice(""); }}><span className="nav-icon">{navIcons[item]}</span>{item}</button>)}</nav><div className="sidebar-bottom"><button className="profile" onClick={openProfile}><span className="avatar">{user?.nickname?.slice(0,1) || "?"}</span><span><b>{user?.nickname || "로그인"}</b><small>{user ? "내 투자 공간" : "계정 연결"}</small></span><span className="more">···</span></button></div></aside>
+    <nav className="mobile-nav" aria-label="앱 메뉴">{navItems.map((item) => <button key={item} className={active === item ? "mobile-nav-item selected" : "mobile-nav-item"} onClick={() => setActive(item)}><span>{navIcons[item]}</span>{item}</button>)}</nav>
+    <section className="main-column"><header className="topbar"><div className="breadcrumb">내 투자 공간 <span>/</span> <b>{active}</b></div><div className="top-actions"><span className="market-status"><i /> 시장 정보</span><button aria-label="프로필 설정" className="top-avatar profile-trigger" onClick={openProfile}>{user?.nickname?.slice(0,1) || "?"}</button></div></header>
+      <div className="content">
+        {error && <div className="toast" role="alert">{error}<button onClick={() => setError("")}>×</button></div>}{notice && <div className="toast" role="status">{notice}<button onClick={() => setNotice("")}>×</button></div>}
+        {active === "홈" ? <>
+          <MarketOverviewPanel/>
+          <div className="bottom-grid"><section className="panel news-panel"><div className="panel-heading"><div><h2>시장 뉴스</h2><p>최근 주식·경제 소식</p></div><button className="text-button" onClick={() => setActive("뉴스")}>뉴스 더보기 →</button></div><LatestNews limit={5}/></section><section className="panel journal-panel"><div className="panel-heading"><div><h2>나의 투자 기록</h2><p>저장된 기록을 확인하세요.</p></div><span className="journal-icon">▤</span></div><div className="journal-summary"><b>{trades.length}<small>건</small></b><span>이번 달 투자 기록</span></div><button className="journal-button" onClick={() => setActive("매매 일지")}>매매 일지 보기 →</button></section></div>
+        </> : active === "커뮤니티" ? <><PageHeading active={active}/><Community signedIn={!!user} userId={user?.id} onLogin={beginLogin}/></> : active === "매매 일지" ? <><PageHeading active={active}/><TradeJournal trades={trades} signedIn={!!user} authReady={authReady} onCreate={() => setShowTrade(true)} onReload={() => void loadTrades()}/></> : <><PageHeading active="뉴스"/><section className="panel page-panel"><LatestNews/></section></>}
+        <footer className="footer">© TENBAGGER <span>투자는 신중하게, 인사이트는 넓게.</span></footer>
+      </div>
+    </section>
+    {profileOpen && <div className="modal-backdrop" onClick={() => setProfileOpen(false)}><section className="trade-modal profile-modal" onClick={(e) => e.stopPropagation()}><button className="modal-close" onClick={() => setProfileOpen(false)}>×</button>{user ? profileEdit ? <form onSubmit={saveProfile}><h2>프로필 설정</h2><p>계정에 표시할 이름과 지역 설정을 관리합니다.</p><label>닉네임<input value={nickname} onChange={(e) => setNickname(e.target.value)} maxLength={40} required/></label><label>시간대<select value={timezone} onChange={(e) => setTimezone(e.target.value)}><option>Asia/Seoul</option><option>America/New_York</option><option>UTC</option></select></label><label>언어<select value={locale} onChange={(e) => setLocale(e.target.value)}><option>ko-KR</option><option>en-US</option></select></label><button className="primary-button modal-submit">설정 저장</button></form> : <><div className="avatar profile-avatar">{user.nickname.slice(0,1)}</div><h2>{user.nickname}</h2><p>{user.email}</p><button className="profile-menu-button" onClick={() => { setProfileEdit(true); setLikedPosts([]); }}>프로필 설정</button><button className="profile-menu-button" onClick={() => void showLikes()}>좋아요한 게시글</button>{likedPosts.map((post) => <p className="liked-post" key={post.id}>{post.title}</p>)}{guestTrades.length > 0 && <button className="profile-menu-button import-button" disabled={importing} onClick={() => void importGuestData()}>{importing ? "가져오는 중…" : `게스트 매매 기록 가져오기 (${guestTrades.length})`}</button>}<button className="profile-menu-button logout-button" onClick={() => void logout()}>로그아웃</button></> : <><div className="modal-symbol">T</div><h2>계정에 로그인</h2><p>투자 기록을 계정에 저장하세요.</p>{!authReady && <p role="status">로그인 옵션을 불러오는 중입니다…</p>}{providers.google && <form method="get" action="/api/oauth2/authorization/google" className="oauth-form"><button className="oauth-button google-button" type="submit"><b>G</b> Google로 계속하기</button></form>}{providers.kakao && <form method="get" action="/api/oauth2/authorization/kakao" className="oauth-form"><button className="oauth-button kakao-button" type="submit"><b>K</b> Kakao로 계속하기</button></form>}{authReady && !providers.google && !providers.kakao && <p className="data-state">현재 사용할 수 있는 로그인 제공자가 없습니다.</p>}</>}</section></div>}
+    {showTrade && <TradeForm authenticated={!!user} onClose={() => setShowTrade(false)} onSave={saveTrade}/>}
+  </main>;
 }
 
-function Sparkline({ positive }: { positive: boolean }) { return <svg className="sparkline" viewBox="0 0 112 38" aria-hidden="true"><path d={positive ? "M1 30 C12 27 14 20 23 24 S36 9 45 16 S58 8 67 13 S79 3 88 9 S101 4 111 1" : "M1 4 C12 8 14 18 23 14 S36 31 45 24 S58 28 67 23 S79 34 88 25 S101 30 111 36"} fill="none" stroke={positive ? "#4d91f7" : "#ef8c8c"} strokeWidth="2.5" strokeLinecap="round" /></svg>; }
+function PageHeading({active}: {active:string}) { return <div className="page-heading"><div className="eyebrow">TENBAGGER WORKSPACE</div><h1>{active}</h1><p>{active === "커뮤니티" ? "실제 투자자의 질문과 경험을 나누세요." : "저장된 투자 기록을 확인하고 관리하세요."}</p></div>; }
 
-function StockTable({ items, watchlist, onToggle, compact = false }: { items: Stock[]; watchlist: string[]; onToggle: (ticker: string) => void; compact?: boolean }) { return <div className={compact ? "stock-list compact" : "stock-list"}>{!compact && <div className="stock-header"><span>종목</span><span>현재가</span><span>등락률</span><span>관심</span></div>}{items.map((stock) => <div className="stock-row" key={stock.ticker}><span className="stock-name"><span className={`stock-icon stock-${stock.icon.toLowerCase()}`}>{stock.icon}</span><span><b>{stock.name}</b><small>{stock.ticker} · {stock.market.split(" · ")[0]}</small></span></span><b className="stock-price">{stock.price}</b><span className={stock.positive ? "stock-change up" : "stock-change down"}>{stock.change}</span><button aria-label={`${stock.name} 관심 ${watchlist.includes(stock.ticker) ? "해제" : "등록"}`} className={watchlist.includes(stock.ticker) ? "star-button active" : "star-button"} onClick={() => onToggle(stock.ticker)}>{watchlist.includes(stock.ticker) ? "★" : "☆"}</button></div>)}</div>; }
+function TradeJournal({trades,signedIn,authReady,onCreate,onReload}: {trades:Trade[];signedIn:boolean;authReady:boolean;onCreate:()=>void;onReload:()=>void}) {
+  const [calendar, setCalendar] = useState<{date:string;trades:Trade[]}[]>([]);
+  const current = new Date(); const month = `${current.getFullYear()}-${String(current.getMonth()+1).padStart(2,"0")}`;
+  useEffect(() => { if (signedIn) void apiFetch(`me/trade-calendar?month=${month}`).then(async r => { if (r.ok) { const v=await r.json(); setCalendar(Array.isArray(v)?v:[]); } }); }, [signedIn,month,trades]);
+  const offset = new Date(current.getFullYear(),current.getMonth(),1).getDay();
+  const days = new Date(current.getFullYear(),current.getMonth()+1,0).getDate();
+  const calendarByDate = new Map(calendar.map((day)=>[day.date,day.trades?.length??0]));
+  return <section className="panel page-panel"><div className="panel-heading journal-page-heading"><div><h2>{new Intl.DateTimeFormat("ko-KR",{year:"numeric",month:"long"}).format(current)}</h2><p>이번 달 {trades.length}건의 매매 기록</p></div><div><button className="text-button" onClick={onReload}>새로고침</button> <button className="primary-button" disabled={!authReady} onClick={onCreate}>＋ 기록 추가</button></div></div>{signedIn && <div className="calendar"><div className="calendar-week">{["일","월","화","수","목","금","토"].map(x=><span key={x}>{x}</span>)}</div><div className="calendar-days">{Array.from({length:Math.ceil((offset+days)/7)*7},(_,index)=>{const day=index-offset+1;const date=`${month}-${String(day).padStart(2,"0")}`;const count=calendarByDate.get(date)??0;return <span key={index} className={day<1||day>days?"muted-day":count?"trade-day":""}>{day<1?new Date(current.getFullYear(),current.getMonth(),0).getDate()+day:day>days?day-days:day}{count>0&&<i/>}</span>;})}</div></div>}<div className="trade-history"><div className="history-title">최근 기록</div>{trades.length ? trades.map((t,i)=><div className="history-row" key={t.id||i}><span>{new Date(t.tradedAt).toLocaleDateString("ko-KR")}</span><b>{t.stockId}</b><span>{t.side==="BUY"?"매수":"매도"} · {t.quantity}주</span><span className={t.side==="BUY"?"buy-tag":"sell-tag"}>{t.side==="BUY"?"매수":"매도"}</span><b className="history-price">{t.price} {t.currency}</b></div>) : <p className="empty-state">아직 매매 기록이 없습니다. 기록 추가를 눌러 시작하세요.</p>}</div>{!signedIn&&<p className="guest-note">이 브라우저에 저장 중입니다. 로그인하면 계정으로 가져올 수 있습니다.</p>}</section>;
+}
 
-function NewsRows() { return <div className="news-list"><article className="news-row"><span className="news-thumb thumb-blue">N</span><div><b>엔비디아, 차세대 AI 칩 생산 확대… 공급망 기대감</b><small>서울경제 <i>·</i> 12분 전 <em>NVDA</em></small></div><span className="news-arrow">↗</span></article><article className="news-row"><span className="news-thumb thumb-green">₩</span><div><b>반도체 업종 강세에 코스피 상승 출발</b><small>한국경제 <i>·</i> 38분 전 <em>시장</em></small></div><span className="news-arrow">↗</span></article><article className="news-row"><span className="news-thumb thumb-purple">✦</span><div><b>월가 주요 펀드, 3분기 포트폴리오 공개</b><small>Bloomberg <i>·</i> 1시간 전 <em>투자자</em></small></div><span className="news-arrow">↗</span></article></div>; }
-
-function SubPage({ active, search, setSearch, visibleStocks, watchlist, onToggle, onTrade, trades }: { active: string; search: string; setSearch: (value: string) => void; visibleStocks: Stock[]; watchlist: string[]; onToggle: (ticker: string) => void; onTrade: () => void; trades: number }) {
-  const [filter, setFilter] = useState("전체");
-  const [selectedTheme, setSelectedTheme] = useState(investorThemes[0].name);
-  const title: Record<string, string> = { "관심 종목": "관심 종목", "투자자": "투자자 인사이트", "매매 일지": "매매 일지", "뉴스": "시장 뉴스", "커뮤니티": "커뮤니티", "리포트": "나의 리포트" };
-  const filteredStocks = visibleStocks.filter((stock) => (search ? true : watchlist.includes(stock.ticker)) && (filter === "전체" || (filter === "미국" ? stock.ticker !== "삼성전자" : stock.ticker === "삼성전자")));
-  return <><div className="page-heading"><div className="eyebrow">TENBAGGER WORKSPACE</div><h1>{title[active] || active}</h1><p>{active === "관심 종목" ? "관심 종목을 모아보고, 새로운 기업도 검색해 추가해 보세요." : "투자에 필요한 정보와 인사이트를 한곳에서 확인하세요."}</p></div>
-    {active === "관심 종목" ? <section className="panel page-panel"><div className="toolbar"><div className="search-box"><span>⌕</span><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="종목명 또는 티커 검색" /></div><div className="filter-pills">{["전체", "미국", "한국"].map((f) => <button key={f} className={filter === f ? "filter-pill active" : "filter-pill"} onClick={() => setFilter(f)}>{f}</button>)}</div></div>{search && <p className="search-hint">검색 결과에서 ☆를 눌러 관심 종목에 추가하세요.</p>}<StockTable items={filteredStocks} watchlist={watchlist} onToggle={onToggle} />{filteredStocks.length === 0 && <div className="empty-state">아직 관심 종목이 없어요. 종목명이나 티커를 검색해 추가해 보세요.</div>}</section> : null}
-    {active === "투자자" ? <><div className="investor-feature"><div><span className="hero-tag">✦ SMART MONEY</span><h2>나와 비슷한 투자 스타일을<br />따르는 투자자를 찾아보세요.</h2><p>관심 있는 테마를 선택하면 관련 투자자를 둘러볼 수 있어요.</p></div><div className="investor-feature-art">◉<span>✦</span></div></div><section className="theme-section"><div className="section-heading inner-heading"><div><h2>어떤 투자 스타일이 궁금하세요?</h2><p>테마를 선택해 투자자들의 포트폴리오를 살펴보세요.</p></div></div><div className="theme-grid">{investorThemes.map((theme) => <button key={theme.name} aria-pressed={selectedTheme === theme.name} className={selectedTheme === theme.name ? "theme-card selected" : "theme-card"} onClick={() => setSelectedTheme(theme.name)}><span className="theme-icon">{theme.icon}</span><span className="theme-copy"><b>{theme.name}</b><small>{theme.description}</small></span><span className="theme-check">{selectedTheme === theme.name ? "✓" : "→"}</span></button>)}</div></section><div className="section-heading inner-heading"><div><h2>{selectedTheme} 투자자</h2><p>최근 공시 기준 · 2025년 3분기</p></div></div><div className="investor-cards">{[["WB", "워렌 버핏", "Berkshire Hathaway", "$267.3B", "+3개 종목"], ["BA", "빌 애크먼", "Pershing Square", "$11.2B", "+2개 종목"], ["RC", "레이 달리오", "Bridgewater Associates", "$18.5B", "+5개 종목"], ["CM", "쳇 밀러", "Miller Value Partners", "$4.8B", "+1개 종목"]].map(([initial, name, firm, value, change]) => <article className="panel investor-card" key={name}><span className="investor-avatar buffett">{initial}</span><div className="investor-info"><b>{name}</b><small>{firm}</small></div><div className="investor-value"><small>공개 포트폴리오</small><b>{value}</b></div><span className="trend-pill">↗ {change}</span></article>)}</div><p className="disclaimer">13F 공시는 분기말 보유 현황이며 실제 매매 시점과 다를 수 있습니다.</p></> : null}
-    {active === "매매 일지" ? <section className="panel page-panel"><div className="panel-heading journal-page-heading"><div><h2>10월의 투자 기록</h2><p>이번 달 {trades}건의 기록을 남겼어요.</p></div><button className="primary-button" onClick={onTrade}>＋ 기록 추가</button></div><div className="calendar"><div className="calendar-week">{["일", "월", "화", "수", "목", "금", "토"].map((d) => <span key={d}>{d}</span>)}</div><div className="calendar-days">{Array.from({ length: 35 }, (_, i) => { const day = i - 2; return <span key={i} className={`${day < 1 || day > 31 ? "muted-day" : ""} ${[8, 12, 18].includes(day) ? "trade-day" : ""} ${day === 18 ? "today" : ""}`}>{day < 1 ? 30 + day : day > 31 ? day - 31 : day}{[8, 12, 18].includes(day) && <i />}</span>; })}</div></div><div className="trade-history"><div className="history-title">최근 기록 <span>전체 보기 →</span></div>{[["10월 18일", "NVDA", "엔비디아", "매수", "$141.20"], ["10월 12일", "AAPL", "애플", "매도", "$231.50"], ["10월 08일", "TSLA", "테슬라", "매수", "$329.80"]].map(([date, ticker, name, type, price]) => <div className="history-row" key={date}><span>{date}</span><b>{ticker}</b><span>{name}</span><span className={type === "매수" ? "buy-tag" : "sell-tag"}>{type}</span><b className="history-price">{price}</b></div>)}</div></section> : null}
-    {active === "뉴스" ? <><div className="filter-pills news-filters">{["전체", "관심 종목", "시장", "기업"].map((f) => <button key={f} className={filter === f ? "filter-pill active" : "filter-pill"} onClick={() => setFilter(f)}>{f}</button>)}</div><section className="panel page-panel"><NewsRows /><NewsRows /></section></> : null}
-    {active === "커뮤니티" ? <><div className="filter-pills news-filters">{["전체", "ALL", "KR", "US"].map((f) => <button key={f} className={filter === f ? "filter-pill active" : "filter-pill"} onClick={() => setFilter(f)}>{f}</button>)}<button className="primary-button write-post">＋ 글쓰기</button></div><section className="community-list">{[["미국주식", "NVDA 실적 발표 앞두고 다들 어떻게 보시나요?", "엔비디아 비중이 꽤 큰 편인데 이번 실적 기대감이 이미 반영된 건지 궁금합니다.", "초록사과", "댓글 24", "좋아요 18", "12분 전"], ["투자 이야기", "장기 투자할 때 꼭 지키는 원칙 하나씩 공유해요", "저는 매수 이유를 기록해두고 그 이유가 사라지기 전까지는 보유하는 편이에요.", "매일한걸음", "댓글 12", "좋아요 31", "1시간 전"], ["국내주식", "요즘 반도체 섹터 흐름이 궁금해요", "삼성전자와 하이닉스 중 어디를 더 눈여겨보고 계신가요?", "주린이탈출", "댓글 8", "좋아요 9", "3시간 전"]].map(([category, heading, body, author, comments, likes, time]) => <article className="panel post-card" key={heading}><span className="post-category">{category}</span><h3>{heading}</h3><p>{body}</p><div className="post-meta"><span className="tiny-avatar">{author[0]}</span>{author}<span>·</span>{time}<span className="post-stats">♡ {likes}　▤ {comments}</span></div></article>)}</section></> : null}
-    {active === "리포트" ? <><section className="report-banner"><span>✳</span><div><b>나만의 투자 분석 리포트를 만들어 보세요.</b><small>관심 종목의 핵심 지표와 리스크를 정리해 드려요.</small></div><button className="primary-button" onClick={() => alert("데모 기능입니다. 실제 리포트는 생성되지 않습니다.")}>＋ 리포트 만들기</button></section><div className="section-heading inner-heading"><div><h2>최근 리포트</h2><p>생성한 리포트를 확인할 수 있어요.</p></div></div><div className="report-cards">{[["NVDA", "엔비디아 기업 분석", "2025.10.16", "완료", "deep"], ["AAPL", "애플 투자 체크포인트", "2025.10.12", "완료", "blue"], ["TSLA", "테슬라 리스크 요약", "2025.10.08", "생성 중", "yellow"]].map(([ticker, title, date, state, color]) => <article className="panel report-card" key={ticker}><div className={`report-cover ${color}`}><span>{ticker}</span><b>✳</b></div><div className="report-info"><span className="report-state">● {state}</span><h3>{title}</h3><small>{date} 생성</small></div><button className="more-button">···</button></article>)}</div><p className="disclaimer">리포트는 투자 참고 정보이며, 투자 판단과 책임은 투자자에게 있습니다.</p></> : null}
-  </>;
+function TradeForm({authenticated,onClose,onSave}: {authenticated:boolean;onClose:()=>void;onSave:(trade:Trade)=>Promise<void>}) {
+  const [stockId,setStockId]=useState(""); const [currency,setCurrency]=useState("USD"); const [side,setSide]=useState<"BUY"|"SELL">("BUY"); const [quantity,setQuantity]=useState("1"); const [price,setPrice]=useState(""); const [fee,setFee]=useState("0"); const [tradedAt,setTradedAt]=useState(()=>new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString().slice(0,16)); const [note,setNote]=useState(""); const [saving,setSaving]=useState(false); const [error,setError]=useState("");
+  async function submit(e:FormEvent){e.preventDefault();setSaving(true);setError("");try{await onSave({stockId:stockId.trim().toUpperCase(),side,quantity:Number(quantity),price:Number(price),fee:Number(fee),currency,tradedAt:new Date(tradedAt).toISOString(),note});}catch(x){setError(x instanceof Error?x.message:"기록을 저장하지 못했습니다.");}finally{setSaving(false);}}
+  return <div className="modal-backdrop" onClick={onClose}><form className="trade-modal" onSubmit={submit} onClick={e=>e.stopPropagation()}><button type="button" className="modal-close" onClick={onClose}>×</button><div className="modal-symbol">▤</div><h2>매매 기록 남기기</h2><p>{authenticated?"계정에 투자 거래를 저장합니다.":"이 브라우저에 투자 거래를 저장합니다."}</p><label>종목 티커<input value={stockId} onChange={e=>setStockId(e.target.value)} placeholder="예: NVDA, 005930.KS" maxLength={24} required/></label><div className="field-row"><label>거래 유형<select value={side} onChange={e=>setSide(e.target.value as typeof side)}><option value="BUY">매수</option><option value="SELL">매도</option></select></label><label>통화<select value={currency} onChange={e=>setCurrency(e.target.value)}><option>USD</option><option>KRW</option><option>JPY</option><option>EUR</option></select></label></div><label>거래 날짜<input type="datetime-local" value={tradedAt} onChange={e=>setTradedAt(e.target.value)} required/></label><div className="field-row"><label>수량<input type="number" min="0.0001" step="any" value={quantity} onChange={e=>setQuantity(e.target.value)} required/></label><label>가격<input type="number" min="0.0001" step="any" value={price} onChange={e=>setPrice(e.target.value)} required/></label></div><label>수수료<input type="number" min="0" step="any" value={fee} onChange={e=>setFee(e.target.value)} required/></label><label>메모<textarea value={note} onChange={e=>setNote(e.target.value)} maxLength={2000} rows={3}/></label>{error&&<p role="alert" className="form-error">{error}</p>}<button className="primary-button modal-submit" disabled={saving}>{saving?"저장 중…":"기록 저장하기"}</button></form></div>;
 }
